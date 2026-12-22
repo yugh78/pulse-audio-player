@@ -1,4 +1,4 @@
-const key = "pulse-app-221",
+const key = "pulse-app-300",
   assets = [
     "./",
     "index.html",
@@ -13,9 +13,10 @@ const key = "pulse-app-221",
       "demo.js",
       "audio.js",
       "app.js",
+      "providers.js",
       "search.js",
       "style.css",
-    ].map((p) => p + "?v=221"),
+    ].map((p) => p + "?v=300"),
   ];
 self.oninstall = (e) =>
   e.waitUntil(

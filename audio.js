@@ -93,6 +93,36 @@ function setSource(blob) {
       if (seq !== decodeSeq || !ac) return;
       const decoded = await ac.decodeAudioData(await blob.arrayBuffer());
       if (seq !== decodeSeq) return;
+      if (!now.bpm) {
+        const samples = decoded.getChannelData(0),
+          step = Math.round(decoded.sampleRate / 100),
+          flux = [];
+        let last = 0,
+          max = 0,
+          best = 0;
+        for (
+          let i = 0;
+          i < Math.min(samples.length, step * 9000) - step;
+          i += step
+        ) {
+          let e = 0;
+          for (let j = i; j < i + step; j += 5) e += Math.abs(samples[j]);
+          flux.push(Math.max(0, e - last));
+          last = e;
+        }
+        for (let d = 33; d <= 90; d++) {
+          let score = 0;
+          for (let j = d; j < flux.length; j++) score += flux[j] * flux[j - d];
+          if (score > max) {
+            best = d;
+            max = score;
+          }
+        }
+        if (best) {
+          now.bpm = Math.round(6000 / best);
+          save();
+        }
+      }
       const channel = decoded.getChannelData(0),
         step = Math.max(1, Math.floor(channel.length / 300)),
         peaks = new Float32Array(300);

@@ -206,7 +206,22 @@ function commit(files = [], remove = []) {
     tx.objectStore("data").put({ tracks, people, uid: p.uid }, 1);
   });
 }
+function rememberQueue() {
+  if (!ready) return;
+  p.order = queue.map((t) => t.id);
+  p.pending = queue.filter((t) => t.online && !savedTrack(t.id));
+  p.cursor = pos;
+}
+function restoreQueue() {
+  for (const t of p.pending || []) netSearch.session.set(t.id, t);
+  queue = [];
+  queue = resolve(p.order || []);
+  if (!queue.length) queue = tracks.slice();
+  now = find(p.last) || queue[0] || tracks[0];
+  pos = queue[p.cursor] === now ? p.cursor : Math.max(0, queue.indexOf(now));
+}
 function save() {
+  rememberQueue();
   if (!ready) return Promise.resolve();
   return commit().catch(() =>
     toast("Не удалось сохранить изменения. Проверьте свободное место."),
@@ -262,10 +277,17 @@ async function boot() {
       );
     else toast("Не удалось восстановить всё состояние. Старая база сохранена.");
   }
+  if (document.querySelector("meta[name=pulse-server]")) {
+    api("library")
+      .then((data) => {
+        settings.user = data.name;
+        data.tracks.map(serverTrack).forEach(rememberOnline);
+        update();
+      })
+      .catch(() => {});
+  }
   ready = true;
-  now = find(p.last) || tracks[0];
-  queue = tracks.slice();
-  pos = Math.max(0, queue.indexOf(now));
+  restoreQueue();
   applySound();
   layout();
   paint();
@@ -286,6 +308,7 @@ function layout() {
     ]
       .map(([k, i, t]) => item("go", i, t, k, route === k ? "active" : ""))
       .join("") +
+    item("sources", "Globe", "Источники") +
     '<div class="caption">Плейлисты</div>' +
     item("new", "Plus", "Создать плейлист") +
     p.lists
@@ -385,7 +408,7 @@ function rows(arr, kind = "normal") {
         img(t) +
         meta(t.title, t.artist) +
         '</button><span class="album cut">' +
-        esc(t.online ? "Audius · онлайн" : t.album || t.genre || "") +
+        esc(t.online ? sourceName(t) + " · онлайн" : t.album || t.genre || "") +
         "</span>" +
         (edit
           ? btn("up", "ArrowUp", "Выше", i) +
@@ -837,6 +860,7 @@ function account() {
   listen += diff;
   if (!logged && listen >= Math.min(3, now.duration * 0.5)) {
     logged = true;
+    failedRuns = 0;
     st.plays++;
     p.history.unshift({ id: now.id, time: Date.now() });
     p.history.length = Math.min(300, p.history.length);
@@ -852,7 +876,12 @@ function account() {
 }
 function nextWave() {
   let pool = tracks.filter(
-    (t) => !p.banned.includes(t.id) && (!t.online || navigator.onLine),
+    (t) =>
+      !p.banned.includes(t.id) &&
+      (!t.online ||
+        ((navigator.onLine || sourceKey(t) === "server") &&
+          (sourceKey(t) !== "jam" || settings.jam) &&
+          (sourceKey(t) !== "server" || settings.user))),
   );
   if (!pool.length) return null;
   if (!p.includeDemo && pool.some((t) => t.n === undefined))
@@ -874,7 +903,33 @@ function nextWave() {
         2 * Number(fav.some((f) => f.artist === t.artist)) +
         Number(seen.some((f) => f.genre && f.genre === t.genre));
     if (p.genres.includes(t.genre)) score *= 4;
-    if (p.flow === "Открытия") score /= 1 + s.plays * 3;
+    score +=
+      Math.log1p(s.plays) * 0.7 +
+      Math.min(3, seen.filter((x) => x.artist === t.artist).length) * 0.4;
+    if (p.flow === "Любимое") score *= like(t) ? 10 : 1;
+    if (p.flow === "Тренировка" && t.bpm >= 120 && t.bpm <= 175) score *= 8;
+    if (
+      p.flow === "Концентрация" &&
+      (/ambient|instrumental|lo.fi|classical/i.test(t.genre) ||
+        (t.bpm > 55 && t.bpm <= 100))
+    )
+      score *= 6;
+    if (p.flow === "Свой режим") {
+      if (t.bpm)
+        score *= 1 + 8 * Math.exp(-Math.abs(t.bpm - (p.target || 110)) / 16);
+      if (
+        p.favorite &&
+        t.artist.toLowerCase().includes(p.favorite.toLowerCase())
+      )
+        score *= 8;
+    }
+    if (
+      p.flow === "Баланс" &&
+      p.days[new Date().toDateString()] > 1800 &&
+      !s.plays
+    )
+      score *= 2;
+    if (p.flow === "Новое" || p.flow === "Открытия") score /= 1 + s.plays * 3;
     if (
       (p.flow === "Энергично" && t.bpm >= 115) ||
       (p.flow === "Спокойно" && t.bpm && t.bpm < 100)
@@ -885,7 +940,9 @@ function nextWave() {
   let r = Math.random() * weights.reduce((a, b) => a + b, 0);
   return pool.find((t, i) => (r -= weights[i]) <= 0) || pool[0];
 }
-let streamTimer;
+let streamTimer,
+  processedURL = "",
+  failedRuns = 0;
 function openWidget(t, apple = false) {
   if (!t) return;
   const id = apple ? String(t.trackId) : t.id.slice(7);
@@ -916,14 +973,20 @@ function streamFailed() {
   document.body.classList.remove("buffering");
   loaded = false;
   bar();
+  if (pos + 1 < queue.length && ++failedRuns < queue.length) {
+    toast("Запись недоступна · включаю следующую");
+    return start(queue[++pos]);
+  }
   if (!navigator.onLine) return toast("Для этого трека нужен интернет.");
   if (modal.open) return toast("Поток недоступен. Повторите попытку.");
   show(
     "Поток недоступен",
     meta(now.title, now.artist) +
-      "<p>Попробуйте встроенный плеер Audius или другую запись.</p>" +
+      "<p>Проверьте подключение источника или выберите другую запись.</p>" +
       '<div class="netOut">' +
-      action("widget", "Play", "Плеер Audius", now.id, "primary") +
+      (sourceKey(now) === "audius"
+        ? action("widget", "Play", "Плеер Audius", now.id, "primary")
+        : "") +
       action("retryStream", "Repeat", "Повторить") +
       action("skipStream", "SkipForward", "Дальше") +
       "</div>",
@@ -942,7 +1005,7 @@ function tryDirect(token) {
   if (seq !== token || !loaded || player === direct) return;
   const pos = player.currentTime;
   selectOutput(direct);
-  direct.src = streamAddress(now);
+  direct.src = processedURL;
   if (pos > 0) direct.currentTime = pos;
   watchStream(token, direct);
   direct
@@ -967,22 +1030,24 @@ async function start(t) {
   loaded = false;
   engine().catch(() => {});
   now = t;
+  processedURL = "";
   p.last = t.id;
+  save();
   listen = 0;
   logged = false;
   prevTime = 0;
   adapt();
   bar();
   try {
-    const file = t.online
-      ? streamAddress(t)
-      : t.n !== undefined
-        ? synth(t)
-        : memoryFiles.get(t.id) || (await read("files", t.id));
+    const result = sources.get(sourceKey(t)).play(t);
+    const file = result instanceof Promise ? await result : result;
     if (token !== seq) return;
     if (!file) throw Error();
-    if (t.online && !navigator.onLine) throw Error("offline");
+    if (t.online && sourceKey(t) !== "server" && !navigator.onLine)
+      throw Error("offline");
+    processedURL = t.online ? file : "";
     setSource(file);
+    if (p.soft) player.volume = p.vol * 0.05;
     loaded = true;
     if (t.online) watchStream(token, processed);
     await player.play();
@@ -1001,8 +1066,9 @@ async function start(t) {
       });
   } catch (e) {
     if (token === seq && e.name !== "AbortError") {
-      if (t.online && navigator.onLine) {
-        if (loaded && player === processed) tryDirect(token);
+      if (t.online) {
+        if (!loaded && !processedURL) streamFailed();
+        else if (loaded && player === processed) tryDirect(token);
         return;
       }
       loaded = false;
@@ -1067,6 +1133,14 @@ for (const output of [processed, direct]) {
   events.ontimeupdate = () => {
     account();
     progress();
+    if (p.soft && player.duration > 0 && isFinite(player.duration))
+      player.volume =
+        p.vol *
+        Math.min(
+          1,
+          player.currentTime / 1.5,
+          Math.max(0, player.duration - player.currentTime) / 1.5,
+        );
     syncLyrics();
   };
   events.onplay = () => {
@@ -1166,11 +1240,14 @@ const presets = {
 function sound() {
   show(
     "Настройки звука",
-    tabs(
-      "preset",
-      Object.keys(presets).map((v) => [v, v]),
-      Object.keys(presets).find((k) => String(presets[k]) === String(p.eq)),
-    ) +
+    '<label><input id="soft" type="checkbox" ' +
+      (p.soft ? "checked" : "") +
+      "> Плавное начало и затухание · 1,5 с</label>" +
+      tabs(
+        "preset",
+        Object.keys(presets).map((v) => [v, v]),
+        Object.keys(presets).find((k) => String(presets[k]) === String(p.eq)),
+      ) +
       '<div id="bands">' +
       hz
         .map(
@@ -1216,12 +1293,28 @@ function flowOpts() {
     "<p>Музыка из вашей медиатеки. Учитываются любимые треки, исполнители, дослушивания и ранние пропуски этого профиля.</p>" +
       tabs(
         "mood",
-        ["Баланс", "Энергично", "Спокойно", "Открытия"].map((k) => [k, k]),
+        [
+          "Баланс",
+          "Любимое",
+          "Новое",
+          "Энергично",
+          "Спокойно",
+          "Тренировка",
+          "Концентрация",
+          "Свой режим",
+        ].map((k) => [k, k]),
         p.flow,
       ) +
+      (p.flow === "Свой режим"
+        ? '<label>Темп, BPM<input type="number" min="50" max="220" id="target" value="' +
+          (p.target || 110) +
+          '"></label><label>Любимый исполнитель<input id="favorite" value="' +
+          esc(p.favorite || "") +
+          '"></label>'
+        : "") +
       '<label style="display:flex"><input id="includeDemo" type="checkbox" ' +
       (p.includeDemo ? "checked" : "") +
-      '>Смешивать демотреки с моей музыкой</label><p>Для настроения используем темп из тегов BPM. Отметьте любимые жанры.</p><div class="tabs">' +
+      '>Смешивать демотреки с моей музыкой</label><p>Для настроения используем BPM из тегов или приблизительный анализ локального аудио. Отметьте любимые жанры.</p><div class="tabs">' +
       genres
         .map((g) =>
           action(
@@ -1276,6 +1369,7 @@ function profiles() {
   );
 }
 function activate(x) {
+  rememberQueue();
   ++seq;
   player.pause();
   loaded = false;
@@ -1288,9 +1382,7 @@ function activate(x) {
     localStorage.setItem("pulse.activeUid", p.uid);
   } catch {}
   flow = false;
-  now = find(p.last) || tracks[0];
-  queue = tracks.slice();
-  pos = Math.max(0, queue.indexOf(now));
+  restoreQueue();
   player.removeAttribute("src");
   player.load();
   if (sourceURL) URL.revokeObjectURL(sourceURL);
@@ -1344,7 +1436,7 @@ function more(t) {
           t.album,
           t.genre,
           t.bpm ? t.bpm + " BPM" : "",
-          t.format || "WAV",
+          t.format || (t.online ? sourceName(t) : "WAV"),
           clock(t.duration),
         ]
           .filter(Boolean)
@@ -1353,8 +1445,10 @@ function more(t) {
       "</p>" +
       (t.online
         ? '<div class="netOut">' +
-          action("widget", "Play", "Плеер Audius", t.id) +
-          netLink(t.link, "Открыть в Audius") +
+          (sourceKey(t) === "audius"
+            ? action("widget", "Play", "Плеер Audius", t.id)
+            : "") +
+          (https(t.link) ? netLink(t.link, "Открыть в " + sourceName(t)) : "") +
           "</div>" +
           (!savedTrack(t.id)
             ? item("pin", "Plus", "Сохранить в медиатеку", t.id)
@@ -2000,6 +2094,7 @@ document.addEventListener("click", async (e) => {
       if (Number(k) === pos) return toast("Сейчас играет этот трек");
       queue.splice(+k, 1);
       if (+k < pos) pos--;
+      save();
       bar();
       break;
     case "queue":
@@ -2010,6 +2105,7 @@ document.addEventListener("click", async (e) => {
       break;
     case "later":
       queue.splice(pos + 1, 0, selected);
+      save();
       close();
       toast("Трек добавлен следующим");
       break;
@@ -2267,6 +2363,19 @@ document.addEventListener("click", async (e) => {
 document.oninput = (e) => {
   const b = e.target,
     v = +b.value;
+  if (b.id === "target" || b.id === "favorite") {
+    p[b.id] =
+      b.id === "target" ? Math.max(50, Math.min(220, +b.value)) : b.value;
+    save();
+    return;
+  }
+  if (b.id === "soft") {
+    p.soft = b.checked;
+    applySound();
+    save();
+    return;
+  }
+
   if (b.id === "query") {
     if (netSearch.on) cancelQuery();
     paint();
@@ -2387,7 +2496,10 @@ window.onbeforeinstallprompt = (e) => {
   e.preventDefault();
   installPrompt = e;
 };
-if (location.protocol === "https:" || location.hostname === "localhost")
+if (
+  location.protocol === "https:" ||
+  ["localhost", "127.0.0.1"].includes(location.hostname)
+)
   navigator.serviceWorker?.register("./sw.js").catch(() => {});
 initSearch();
 boot();

@@ -1,7 +1,10 @@
 // The input stays local until a listener explicitly submits a web query.
 const netSearch = {
   on: false,
-  provider: "audius",
+  provider: "all",
+  facet: "title",
+  groups: [],
+  errors: [],
   term: "",
   items: [],
   status: "idle",
@@ -100,7 +103,7 @@ function cancelQuery() {
   netSearch.more = false;
 }
 function webResult(t, i) {
-  if (netSearch.provider === "apple") {
+  if (t.preview) {
     return (
       '<div class="row appleRow"><span class="num">' +
       (i + 1) +
@@ -112,7 +115,7 @@ function webResult(t, i) {
       "<span>" +
       icon("Play", 17, true) +
       "</span></span>" +
-      meta(t.trackName, t.artistName) +
+      meta(t.trackName, t.artistName + " · Apple Music") +
       "</button>" +
       '<span class="album cut">' +
       esc(t.collectionName) +
@@ -139,9 +142,9 @@ function webResult(t, i) {
     "<span>" +
     icon(playing ? "Pause" : "Play", 17, true) +
     "</span></span>" +
-    meta(t.title, t.artist) +
+    meta(t.title, t.artist + " · " + sourceName(t)) +
     '</button><span class="album cut">' +
-    esc(t.genre) +
+    esc(t.album || t.genre || "") +
     "</span><time>" +
     clock(t.duration) +
     "</time>" +
@@ -178,15 +181,15 @@ function paintOnline() {
     tabs(
       "provider",
       [
-        ["audius", "Audius"],
-        ["apple", "Apple Music"],
+        ["all", "Все"],
+        ...[...sources.values()]
+          .filter((x) => x.enabled())
+          .map((x) => [x.key, x.label]),
       ],
       s.provider,
     ) +
     '<p class="netHint">' +
-    (apple
-      ? "Нажмите на трек, чтобы послушать доступный фрагмент здесь. Полный доступ зависит от подписки и региона Apple Music."
-      : "«+» сохранит ссылку в медиатеке. Аудио передаётся с серверов сети Audius.") +
+    "Полные записи идут первыми. Apple Music · фрагменты. «+» сохраняет ссылку." +
     "</p>";
   if (!word) {
     html +=
@@ -199,24 +202,25 @@ function paintOnline() {
     html +=
       '<div class="empty"><h3>' +
       esc(word) +
-      "</h3><p>Запрос получит только выбранный сервис.</p>" +
+      "</h3><p>Поиск по выбранным источникам.</p>" +
       action("submitNet", "Search", "Найти", "", "primary") +
       "</div>";
   } else {
-    if (s.items.length) {
+    html += facets(s);
+    if (s.facet === "title" && s.items.length) {
       html +=
         '<div class="between section"><h2 class="cut">' +
         esc(word) +
         "</h2>" +
-        (!apple ? action("netplay", "Play", "Слушать", 0, "primary") : "") +
+        (!s.items[0].preview
+          ? action("netplay", "Play", "Слушать", 0, "primary")
+          : "") +
         "</div>" +
         s.items.map(webResult).join("");
     }
     if (s.status === "loading")
       html +=
-        '<div class="empty" role="status">Ищем в ' +
-        (apple ? "Apple Music" : "Audius") +
-        "…</div>";
+        '<div class="empty" role="status">Ищем в ' + "каталогах" + "…</div>";
     if (s.status === "error")
       html +=
         '<div class="empty"><h3>' +
@@ -228,7 +232,12 @@ function paintOnline() {
         "</p>" +
         action("retryNet", "Repeat", "Повторить") +
         "</div>";
-    if (s.status === "done" && !s.items.length)
+    if (
+      s.status === "done" &&
+      !s.items.length &&
+      !s.groups.length &&
+      s.facet === "title"
+    )
       html +=
         '<div class="empty"><h3>Ничего не найдено</h3><p>Проверьте название или попробуйте другой каталог.</p>' +
         action(
@@ -238,7 +247,7 @@ function paintOnline() {
           apple ? "audius" : "apple",
         ) +
         "</div>";
-    if (s.more && s.status === "done")
+    if (s.more && s.status === "done" && s.facet !== "lists")
       html +=
         '<div class="controls section">' +
         action("moreNet", "Plus", "Показать ещё") +
@@ -257,81 +266,35 @@ function paintOnline() {
   }
   view.innerHTML = html;
 }
-async function submitOnline(append = false) {
-  const s = netSearch,
-    word = $("#query").value.trim();
-  searchMode(true);
-  if (!word) {
-    cancelQuery();
-    paintOnline();
-    $("#query").focus();
-    return;
-  }
-  if (!append) {
-    cancelQuery();
-    scrollTo(0, 0);
-  }
-  s.term = word;
-  s.status = "loading";
-  s.request?.abort();
-  const controller = new AbortController();
-  s.request = controller;
-  const apple = s.provider === "apple",
-    limit = 20;
-  const url = apple
-    ? "https://itunes.apple.com/search?term=" +
-      encodeURIComponent(word.toLowerCase()).replaceAll("%20", "+") +
-      "&entity=song&limit=" +
-      limit +
-      (s.offset ? "&offset=" + s.offset : "")
-    : "https://api.audius.co/v1/tracks/search?query=" +
-      encodeURIComponent(word) +
-      "&limit=" +
-      limit +
-      "&app_name=PULSE" +
-      (s.offset ? "&offset=" + s.offset : "");
-  paintOnline();
-  const timer = setTimeout(() => controller.abort(), 25000);
-  try {
-    let batch = s.cache.get(url);
-    if (!batch) {
-      const response = await fetch(url, {
-        signal: controller.signal,
-        credentials: "omit",
-        referrerPolicy: "no-referrer",
-      });
-      if (!response.ok) throw Error();
-      const payload = await response.json();
-      batch = apple ? payload.results : payload.data;
-      if (!Array.isArray(batch)) throw Error();
-      if (s.cache.size >= 12) s.cache.delete(s.cache.keys().next().value);
-      s.cache.set(url, batch);
-    }
-    if (s.request !== controller) return;
-    const found = apple
-      ? batch.filter((x) =>
-          /^https:\/\/(music|itunes)\.apple\.com\//.test(x.trackViewUrl),
-        )
-      : batch.map(audioResult).filter(Boolean);
-    const key = (x) => (apple ? x.trackId : x.id);
-    const map = new Map(s.items.concat(found).map((t) => [key(t), t]));
-    s.more = batch.length >= limit && map.size > s.items.length;
-    s.offset += batch.length;
-    s.items = [...map.values()];
-    s.status = "done";
-  } catch {
-    if (s.request === controller) s.status = "error";
-  } finally {
-    clearTimeout(timer);
-    if (s.request === controller) {
-      s.request = null;
-      paintOnline();
-    }
-  }
-}
 function netCommand(cmd, k) {
   const s = netSearch;
   switch (cmd) {
+    case "sources":
+      settingsPage();
+      break;
+    case "config":
+    case "sync":
+    case "login":
+    case "logout":
+      accountAction(cmd);
+      break;
+    case "facet":
+      s.facet = k;
+      paintOnline();
+      break;
+    case "onlineList":
+      onlineList(s.groups[+k]);
+      break;
+    case "narrow":
+      s.items = s.items.filter((t) => t[s.facet] === k);
+      s.facet = "title";
+      s.more = false;
+      s.request?.abort();
+      s.request = null;
+      s.status = "done";
+      s.term = $("#query").value = k;
+      paintOnline();
+      break;
     case "internet":
       if (s.on && !$("#query").value) {
         searchMode(false);
@@ -346,6 +309,7 @@ function netCommand(cmd, k) {
     case "provider":
       if (k !== s.provider) {
         s.provider = k;
+        s.facet = "title";
         submitOnline();
       }
       break;
@@ -369,7 +333,7 @@ function netCommand(cmd, k) {
       toast("Ссылка сохранена в медиатеке");
       break;
     case "applePlay":
-      openWidget(s.items[+k], true);
+      sources.get("apple").play(s.items[+k]);
       break;
     case "widget":
       openWidget(find(k));
@@ -383,15 +347,18 @@ function netCommand(cmd, k) {
       move(1);
       break;
     case "netplay":
-      if (
-        s.items[+k] === now &&
-        loaded &&
-        !flow &&
-        queue.length === s.items.length &&
-        queue.every((x, j) => x === s.items[j])
-      )
-        toggle();
-      else begin(s.items, +k);
+      {
+        const full = s.items.filter((x) => !x.preview);
+        if (
+          s.items[+k] === now &&
+          loaded &&
+          !flow &&
+          queue.length === full.length &&
+          queue.every((x, j) => x === s.items[j])
+        )
+          toggle();
+        else begin(full, +k);
+      }
       break;
     default:
       return false;
