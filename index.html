@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="ru">
+  <meta charset="utf-8" /><meta
+    name="viewport"
+    content="width=device-width,initial-scale=1"
+  />
+  <link rel="icon" href="pulse.svg" />
+  <title>PULSE · Аудиопроигрыватель</title>
+  <link rel="stylesheet" href="style.css" />
+  <body>
+    <header>
+      <strong><i>▮▎▌▎</i> PULSE</strong
+      ><input
+        type="search"
+        id="search"
+        placeholder="Поиск по названию или исполнителю"
+      /><button id="folder">Папка</button
+      ><button class="accent" id="add">＋ Файлы</button>
+    </header>
+    <input
+      hidden
+      id="files"
+      type="file"
+      multiple
+      accept="audio/*,.ogg,.flac"
+    /><input hidden type="file" id="dir" webkitdirectory multiple />
+    <main>
+      <aside>
+        <small>МЕДИАТЕКА</small>
+        <nav id="lists"></nav>
+        <button id="create">＋ Новый плейлист</button>
+        <hr />
+        <small>ТЕКУЩИЙ СПИСОК</small> <button id="save">↓ Экспорт списка</button
+        ><button id="open">↑ Загрузить список</button>
+        <input hidden type="file" accept=".json" id="json" />
+        <p id="storage">Локальная сессия</p>
+      </aside>
+      <article>
+        <section id="stage">
+          <div class="top">
+            <small>● &nbsp; В ПРОИГРЫВАТЕЛЕ</small
+            ><button id="full" title="На весь экран">⛶</button>
+          </div>
+          <div class="hero">
+            <div id="cover"></div>
+            <div class="info">
+              <h1 id="title"></h1>
+              <span id="artist"></span>
+            </div>
+            <button id="like" title="Избранное">♡</button>
+          </div>
+          <canvas></canvas>
+          <div class="modes">
+            <button>Спектр</button><button>Волна</button><button>Орбита</button
+            ><button id="equal">Эквалайзер</button>
+          </div>
+          <div id="bands" hidden></div>
+        </section>
+        <div class="top">
+          <h2 id="heading"></h2>
+          <span id="total"></span>
+        </div>
+        <div id="rows"></div>
+        <p id="note">Перетащите музыку сюда или выберите файлы</p>
+      </article>
+    </main>
+    <footer>
+      <div>
+        <button id="shuffle" title="Случайный порядок">⤨</button
+        ><button id="prev" title="Назад">❮❮</button
+        ><button id="play" title="Пуск или пауза">▶</button
+        ><button id="next" title="Вперёд">❯❯</button
+        ><button id="repeat" title="Повтор">↻</button>
+      </div>
+      <time id="now">0:00</time
+      ><input
+        type="range"
+        id="seek"
+        aria-label="Позиция"
+        value="0"
+        max="1000"
+      /><time id="end"></time>
+      <label
+        >Звук <input type="range" aria-label="Громкость" id="volume" value="65"
+      /></label>
+    </footer>
+    <output hidden></output>
+    <script src="demo.js"></script>
+    <script src="audio.js"></script>
+    <script src="app.js"></script>
+  </body>
+</html>
