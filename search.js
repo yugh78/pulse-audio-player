@@ -105,14 +105,21 @@ function webResult(t, i) {
       '<div class="row appleRow"><span class="num">' +
       (i + 1) +
       "</span>" +
-      netImage(t.artworkUrl100) +
+      '<button class="song"' +
+      attr("applePlay", i) +
+      '><span class="netArt">' +
+      (netImage(t.artworkUrl100) || '<img alt="" src="pulse.svg">') +
+      "<span>" +
+      icon("Play", 17, true) +
+      "</span></span>" +
       meta(t.trackName, t.artistName) +
+      "</button>" +
       '<span class="album cut">' +
       esc(t.collectionName) +
       "</span><time>" +
       clock(t.trackTimeMillis / 1000) +
       "</time>" +
-      netLink(t.trackViewUrl, "Apple Music") +
+      action("applePlay", "Play", "Фрагмент", i) +
       "</div>"
     );
   }
@@ -178,7 +185,7 @@ function paintOnline() {
     ) +
     '<p class="netHint">' +
     (apple
-      ? "Каталог релизов. Для прослушивания откройте запись в Apple Music."
+      ? "Нажмите на трек, чтобы послушать доступный фрагмент здесь. Полный доступ зависит от подписки и региона Apple Music."
       : "«+» сохранит ссылку в медиатеке. Аудио передаётся с серверов сети Audius.") +
     "</p>";
   if (!word) {
@@ -360,6 +367,20 @@ function netCommand(cmd, k) {
       rememberOnline(find(k));
       update();
       toast("Ссылка сохранена в медиатеке");
+      break;
+    case "applePlay":
+      openWidget(s.items[+k], true);
+      break;
+    case "widget":
+      openWidget(find(k));
+      break;
+    case "retryStream":
+      close();
+      start(now);
+      break;
+    case "skipStream":
+      close();
+      move(1);
       break;
     case "netplay":
       if (

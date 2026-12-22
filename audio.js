@@ -1,7 +1,9 @@
 const $ = (q) => document.querySelector(q),
   $$ = (q) => [...document.querySelectorAll(q)];
-const player = new Audio(),
-  hz = [32, 64, 125, 250, 500, 1000, 2000, 4000, 8000, 16000],
+const processed = new Audio(),
+  direct = new Audio();
+let player = processed;
+const hz = [32, 64, 125, 250, 500, 1000, 2000, 4000, 8000, 16000],
   modes = ["Спектр", "Волна", "Орбита", "Частицы", "Туннель", "Винил"];
 let ac,
   an,
@@ -18,7 +20,7 @@ let ac,
 function engine() {
   if (!ac) {
     ac = new AudioContext();
-    let node = ac.createMediaElementSource(player);
+    let node = ac.createMediaElementSource(processed);
     filters = hz.map((f) => {
       let b = ac.createBiquadFilter();
       b.type = "peaking";
@@ -65,7 +67,16 @@ function applySound() {
     0.1,
   );
 }
+function selectOutput(output) {
+  if (output === player) return;
+  player.pause();
+  player.removeAttribute("src");
+  player.load();
+  player = output;
+  applySound();
+}
 function setSource(blob) {
+  selectOutput(processed);
   player.pause();
   if (sourceURL) URL.revokeObjectURL(sourceURL);
   const online = typeof blob === "string";

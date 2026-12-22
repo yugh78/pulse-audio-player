@@ -885,7 +885,80 @@ function nextWave() {
   let r = Math.random() * weights.reduce((a, b) => a + b, 0);
   return pool.find((t, i) => (r -= weights[i]) <= 0) || pool[0];
 }
+let streamTimer;
+function openWidget(t, apple = false) {
+  if (!t) return;
+  const id = apple ? String(t.trackId) : t.id.slice(7);
+  if (!(apple ? /^\d+$/.test(id) : /^[a-zA-Z0-9]+$/.test(id))) return;
+  const src = apple
+    ? "https://embed.music.apple.com/us/song/" + id + "?theme=dark"
+    : "https://audius.co/embed/track/" + id + "?flavor=compact";
+  player.pause();
+  const provider = apple ? "Apple Music" : "Audius";
+  show(
+    apple ? "Фрагмент в Apple Music" : "Плеер Audius",
+    '<iframe style="width:100%;border:0;border-radius:12px" height="' +
+      (apple ? 175 : 240) +
+      '" title="' +
+      provider +
+      '" src="' +
+      src +
+      '" allow="autoplay; encrypted-media" referrerpolicy="no-referrer"></iframe>' +
+      "<p>Нажмите ▶ в плеере " +
+      provider +
+      ". При закрытии окна звук остановится.</p>" +
+      netLink(apple ? t.trackViewUrl : t.link, "Открыть в " + provider),
+    "widget",
+  );
+}
+function streamFailed() {
+  clearTimeout(streamTimer);
+  document.body.classList.remove("buffering");
+  loaded = false;
+  bar();
+  if (!navigator.onLine) return toast("Для этого трека нужен интернет.");
+  if (modal.open) return toast("Поток недоступен. Повторите попытку.");
+  show(
+    "Поток недоступен",
+    meta(now.title, now.artist) +
+      "<p>Попробуйте встроенный плеер Audius или другую запись.</p>" +
+      '<div class="netOut">' +
+      action("widget", "Play", "Плеер Audius", now.id, "primary") +
+      action("retryStream", "Repeat", "Повторить") +
+      action("skipStream", "SkipForward", "Дальше") +
+      "</div>",
+  );
+}
+function watchStream(token, output) {
+  clearTimeout(streamTimer);
+  streamTimer = setTimeout(() => {
+    if (seq !== token || player !== output || !loaded || player.paused) return;
+    player.pause();
+    if (output === processed) tryDirect(token);
+    else streamFailed();
+  }, 12000);
+}
+function tryDirect(token) {
+  if (seq !== token || !loaded || player === direct) return;
+  const pos = player.currentTime;
+  selectOutput(direct);
+  direct.src = streamAddress(now);
+  if (pos > 0) direct.currentTime = pos;
+  watchStream(token, direct);
+  direct
+    .play()
+    .then(() => {
+      if (token !== seq || player !== direct) return;
+      document.title = now.title + " · " + now.artist + " — PULSE";
+      toast("Прямое воспроизведение без эквалайзера и анализа звука");
+    })
+    .catch((e) => {
+      if (token === seq && loaded && e.name !== "AbortError") streamFailed();
+    });
+}
 async function start(t) {
+  clearTimeout(streamTimer);
+  if (modal.open && modal.classList.contains("widget")) close();
   if (!t) return toast("Добавьте музыку или выберите запись");
   document.body.classList.remove("buffering");
   const token = ++seq;
@@ -911,6 +984,7 @@ async function start(t) {
     if (t.online && !navigator.onLine) throw Error("offline");
     setSource(file);
     loaded = true;
+    if (t.online) watchStream(token, processed);
     await player.play();
     if (token !== seq) return;
     if (t.online && isFinite(player.duration)) {
@@ -927,6 +1001,10 @@ async function start(t) {
       });
   } catch (e) {
     if (token === seq && e.name !== "AbortError") {
+      if (t.online && navigator.onLine) {
+        if (loaded && player === processed) tryDirect(token);
+        return;
+      }
       loaded = false;
       toast(
         t.online
@@ -984,41 +1062,63 @@ function move(d, auto = false) {
   pos = (pos + d + queue.length) % queue.length;
   start(queue[pos]);
 }
-player.ontimeupdate = () => {
-  account();
-  progress();
-  syncLyrics();
-};
-player.onplay = bar;
-player.onwaiting = () => {
-  if (now?.online) document.body.classList.add("buffering");
-};
-player.onplaying = () => document.body.classList.remove("buffering");
-player.onpause = () => {
-  document.body.classList.remove("buffering");
-  bar();
-  save();
-};
-player.onended = () => {
-  if (now && loaded) {
-    const st = (p.stats[now.id] ??= stats(now));
-    if (listen >= now.duration * 0.75) st.finished++;
-    save();
-    move(1, true);
-  }
-};
-player.onerror = () => {
-  document.body.classList.remove("buffering");
-  if (loaded) {
-    loaded = false;
-    toast(
-      now?.online
-        ? "Не удалось открыть поток Audius. Выберите другую запись."
-        : "Ошибка декодирования. Выберите другой файл.",
-    );
+for (const output of [processed, direct]) {
+  const events = {};
+  events.ontimeupdate = () => {
+    account();
+    progress();
+    syncLyrics();
+  };
+  events.onplay = () => {
+    if (modal.open && modal.classList.contains("widget")) close();
     bar();
-  }
-};
+  };
+  events.onwaiting = () => {
+    if (now?.online) {
+      document.body.classList.add("buffering");
+      watchStream(seq, output);
+    }
+  };
+  events.onplaying = () => {
+    clearTimeout(streamTimer);
+    document.body.classList.remove("buffering");
+  };
+  events.onpause = () => {
+    document.body.classList.remove("buffering");
+    bar();
+    save();
+  };
+  events.onended = () => {
+    if (now && loaded) {
+      const st = (p.stats[now.id] ??= stats(now));
+      if (listen >= now.duration * 0.75) st.finished++;
+      save();
+      move(1, true);
+    }
+  };
+  events.onerror = () => {
+    document.body.classList.remove("buffering");
+    if (!player.error) return;
+    if (loaded && now?.online) {
+      if (player === processed && navigator.onLine) tryDirect(seq);
+      else streamFailed();
+      return;
+    }
+    if (loaded) {
+      loaded = false;
+      toast(
+        now?.online
+          ? "Не удалось открыть поток Audius. Выберите другую запись."
+          : "Ошибка декодирования. Выберите другой файл.",
+      );
+      bar();
+    }
+  };
+  for (const [name, handler] of Object.entries(events))
+    output[name] = () => {
+      if (output === player) handler();
+    };
+}
 if ("mediaSession" in navigator)
   for (let [k, f] of Object.entries({
     play: () => {
@@ -1253,6 +1353,7 @@ function more(t) {
       "</p>" +
       (t.online
         ? '<div class="netOut">' +
+          action("widget", "Play", "Плеер Audius", t.id) +
           netLink(t.link, "Открыть в Audius") +
           "</div>" +
           (!savedTrack(t.id)
