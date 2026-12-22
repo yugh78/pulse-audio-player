@@ -1,6 +1,7 @@
 <!doctype html>
 <html lang="ru">
   <head>
+    <meta name="referrer" content="no-referrer" />
     <meta charset="utf-8" />
     <meta
       name="viewport"
@@ -11,21 +12,31 @@
     <title>PULSE · Музыка</title>
     <link rel="icon" href="pulse.svg" />
     <link rel="manifest" href="pulse.webmanifest" />
-    <link rel="stylesheet" href="style.css?v=210" />
+    <link rel="stylesheet" href="style.css?v=220" />
   </head>
   <body>
     <aside id="side"></aside>
     <main id="shell">
       <header>
-        <button id="hamb" data-do="menu" title="Меню"></button
-        ><label id="find"
-          ><span></span
+        <button id="hamb" data-do="menu" title="Меню"></button>
+        <div id="find">
+          <span></span
           ><input
             id="query"
+            aria-label="Поиск по медиатеке, Enter — поиск в интернете"
+            maxlength="160"
             type="search"
             placeholder="Поиск по медиатеке"
             autocomplete="off"
-        /></label>
+          /><button
+            type="button"
+            id="internet"
+            data-do="internet"
+            aria-pressed="false"
+            aria-label="Поиск в интернете"
+            title="Поиск в интернете · Enter"
+          ></button>
+        </div>
         <button id="add" data-do="import"></button
         ><button id="avatar" data-do="user" title="Профили"></button>
       </header>
@@ -43,9 +54,10 @@
     />
     <input hidden type="file" id="folder" webkitdirectory multiple />
     <input hidden type="file" id="restore" accept=".json,.m3u,.m3u8" />
-    <script src="vendor.js?v=210"></script>
-    <script src="demo.js?v=210"></script>
-    <script src="audio.js?v=210"></script>
-    <script src="app.js?v=210"></script>
+    <script src="vendor.js?v=220"></script>
+    <script src="demo.js?v=220"></script>
+    <script src="audio.js?v=220"></script>
+    <script src="search.js?v=220"></script>
+    <script src="app.js?v=220"></script>
   </body>
 </html>

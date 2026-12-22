@@ -68,13 +68,15 @@ function applySound() {
 function setSource(blob) {
   player.pause();
   if (sourceURL) URL.revokeObjectURL(sourceURL);
-  sourceURL = URL.createObjectURL(blob);
-  player.src = sourceURL;
+  const online = typeof blob === "string";
+  sourceURL = online ? "" : URL.createObjectURL(blob);
+  player.crossOrigin = "anonymous";
+  player.src = online ? blob : sourceURL;
   peakData = null;
   autogain = null;
   applySound();
   const seq = ++decodeSeq;
-  if (blob.size > 42000000 || now.duration > 600) return;
+  if (online || blob.size > 42000000 || now.duration > 600) return;
   setTimeout(async () => {
     try {
       if (seq !== decodeSeq || !ac) return;

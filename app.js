@@ -72,7 +72,11 @@ let p = defaults("Слушатель"),
   importing = false,
   tagPicture,
   loaded = false;
-const find = (k) => tracks.find((t) => t.id === k),
+const find = (k) =>
+    savedTrack(k) ||
+    netSearch.session.get(k) ||
+    queue.find((t) => t.id === k) ||
+    p.streamHistory?.[k],
   list = (k) => p.lists.find((l) => l.id === k),
   resolve = (ids) => ids.map(find).filter(Boolean);
 const like = (t) => p.likes.includes(t.id);
@@ -217,7 +221,9 @@ async function boot() {
       tracks = data.tracks;
       people = data.people;
       let activeUid = data.uid;
-      try {activeUid = localStorage.getItem("pulse.activeUid") || activeUid} catch {}
+      try {
+        activeUid = localStorage.getItem("pulse.activeUid") || activeUid;
+      } catch {}
       p = people.find((x) => x.uid === activeUid) || people[0];
     } else if (
       !indexedDB.databases ||
@@ -307,6 +313,8 @@ function layout() {
   $("#add").innerHTML = icon("Plus", 19) + "<span>Добавить музыку</span>";
 }
 function go(where, key = "") {
+  searchMode(false);
+  cancelQuery();
   close();
   document.body.classList.remove("open");
   route = where;
@@ -377,7 +385,7 @@ function rows(arr, kind = "normal") {
         img(t) +
         meta(t.title, t.artist) +
         '</button><span class="album cut">' +
-        esc(t.album || t.genre || "") +
+        esc(t.online ? "Audius · онлайн" : t.album || t.genre || "") +
         "</span>" +
         (edit
           ? btn("up", "ArrowUp", "Выше", i) +
@@ -416,6 +424,7 @@ function empty(title, desc, cmd = "import", label = "Добавить музык
   );
 }
 function paint() {
+  if (netSearch.on) return paintOnline();
   const q = $("#query").value.trim().toLowerCase(),
     lib = route === "lib";
   let a = tracks.slice(),
@@ -673,6 +682,13 @@ function paint() {
           )
         : empty("Добавьте первый трек", "Выберите музыку на устройстве");
   view.innerHTML =
+    (q
+      ? '<div class="between netHint"><small>Найдено в медиатеке · ' +
+        a.length +
+        "</small>" +
+        action("submitNet", "Globe", "Искать в интернете") +
+        "</div>"
+      : "") +
     head +
     (title ? "<h1>" + esc(title) + "</h1>" : "") +
     tools +
@@ -713,6 +729,14 @@ function controls() {
   );
 }
 function bar() {
+  $$(".netRow").forEach((row) => {
+    row.querySelector(".netArt span").innerHTML = icon(
+      row.dataset.id === now?.id && !player.paused ? "Pause" : "Play",
+      17,
+      true,
+    );
+  });
+
   if (!now) {
     $("#transport").innerHTML = action("import", "Plus", "Добавить музыку");
     return;
@@ -816,13 +840,22 @@ function account() {
     st.plays++;
     p.history.unshift({ id: now.id, time: Date.now() });
     p.history.length = Math.min(300, p.history.length);
+    if (now.online) {
+      p.streamHistory ??= {};
+      p.streamHistory[now.id] = now;
+      const recent = new Set(p.history.map((h) => h.id));
+      for (const key of Object.keys(p.streamHistory))
+        if (!recent.has(key)) delete p.streamHistory[key];
+    }
     save();
   }
 }
 function nextWave() {
-  let pool = tracks.filter((t) => !p.banned.includes(t.id));
+  let pool = tracks.filter(
+    (t) => !p.banned.includes(t.id) && (!t.online || navigator.onLine),
+  );
   if (!pool.length) return null;
-  if (!p.includeDemo && tracks.some((t) => t.n === undefined))
+  if (!p.includeDemo && pool.some((t) => t.n === undefined))
     pool = pool.filter((t) => t.n === undefined);
   if (!pool.length) return null;
   let fresh = pool.filter(
@@ -854,6 +887,7 @@ function nextWave() {
 }
 async function start(t) {
   if (!t) return toast("Добавьте музыку или выберите запись");
+  document.body.classList.remove("buffering");
   const token = ++seq;
   account();
   player.pause();
@@ -867,16 +901,22 @@ async function start(t) {
   adapt();
   bar();
   try {
-    const file =
-      t.n !== undefined
+    const file = t.online
+      ? streamAddress(t)
+      : t.n !== undefined
         ? synth(t)
         : memoryFiles.get(t.id) || (await read("files", t.id));
     if (token !== seq) return;
     if (!file) throw Error();
+    if (t.online && !navigator.onLine) throw Error("offline");
     setSource(file);
     loaded = true;
     await player.play();
     if (token !== seq) return;
+    if (t.online && isFinite(player.duration)) {
+      t.duration = player.duration;
+      bar();
+    }
     document.title = t.title + " · " + t.artist + " — PULSE";
     if ("mediaSession" in navigator)
       navigator.mediaSession.metadata = new MediaMetadata({
@@ -886,8 +926,16 @@ async function start(t) {
         artwork: [{ src: pic(t) }],
       });
   } catch (e) {
-    if (token === seq && e.name !== "AbortError")
-      toast("Не удалось начать воспроизведение. Проверьте файл и нажмите ▶.");
+    if (token === seq && e.name !== "AbortError") {
+      loaded = false;
+      toast(
+        t.online
+          ? navigator.onLine
+            ? "Поток недоступен. Попробуйте другую запись или откройте Audius."
+            : "Для этого трека нужен интернет."
+          : "Не удалось начать воспроизведение. Проверьте файл и нажмите ▶.",
+      );
+    }
   }
 }
 function begin(a, i = 0) {
@@ -942,7 +990,12 @@ player.ontimeupdate = () => {
   syncLyrics();
 };
 player.onplay = bar;
+player.onwaiting = () => {
+  if (now?.online) document.body.classList.add("buffering");
+};
+player.onplaying = () => document.body.classList.remove("buffering");
 player.onpause = () => {
+  document.body.classList.remove("buffering");
   bar();
   save();
 };
@@ -955,7 +1008,16 @@ player.onended = () => {
   }
 };
 player.onerror = () => {
-  if (loaded) toast("Ошибка декодирования. Выберите другой файл.");
+  document.body.classList.remove("buffering");
+  if (loaded) {
+    loaded = false;
+    toast(
+      now?.online
+        ? "Не удалось открыть поток Audius. Выберите другую запись."
+        : "Ошибка декодирования. Выберите другой файл.",
+    );
+    bar();
+  }
 };
 if ("mediaSession" in navigator)
   for (let [k, f] of Object.entries({
@@ -1120,7 +1182,11 @@ function activate(x) {
   clearTimeout(sleepTimer);
   sleepAt = 0;
   p = x;
-  try {localStorage.setItem("pulse.activeUid", p.uid)} catch {}
+  netSearch.session.clear();
+  netSearch.cache.clear();
+  try {
+    localStorage.setItem("pulse.activeUid", p.uid);
+  } catch {}
   flow = false;
   now = find(p.last) || tracks[0];
   queue = tracks.slice();
@@ -1185,6 +1251,14 @@ function more(t) {
           .join(" · "),
       ) +
       "</p>" +
+      (t.online
+        ? '<div class="netOut">' +
+          netLink(t.link, "Открыть в Audius") +
+          "</div>" +
+          (!savedTrack(t.id)
+            ? item("pin", "Plus", "Сохранить в медиатеку", t.id)
+            : "")
+        : "") +
       item("assign", "ListPlus", "Добавить в плейлист") +
       item("later", "ListMusic", "Слушать следующим") +
       item("lyrics", "Mic2", "Текст песни", t.id) +
@@ -1196,8 +1270,12 @@ function more(t) {
         "Ban",
         p.banned.includes(t.id) ? "Вернуть в волну" : "Не включать в волну",
       ) +
-      (route === "list" ? item("unlink", "X", "Убрать из плейлиста") : "") +
-      item("remove", "Trash2", "Удалить из медиатеки"),
+      (route === "list" && !netSearch.on && list(param)?.ids.includes(t.id)
+        ? item("unlink", "X", "Убрать из плейлиста")
+        : "") +
+      (savedTrack(t.id)
+        ? item("remove", "Trash2", "Удалить из медиатеки")
+        : ""),
   );
 }
 function picker(l) {
@@ -1242,8 +1320,10 @@ function del(t) {
     x.lists.forEach((l) => (l.ids = l.ids.filter((k) => k !== t.id)));
     x.history = x.history.filter((h) => h.id !== t.id);
     delete x.stats[t.id];
+    if (x.streamHistory) delete x.streamHistory[t.id];
   });
   queue = queue.filter((x) => x !== t);
+  if (t.online) netSearch.session.delete(t.id);
   if (now === t) {
     seq++;
     player.pause();
@@ -1403,7 +1483,7 @@ async function restore(file) {
               (t) => t.id.split("|")[0] === s.trim().split(/[\\/]/).pop(),
             )?.id,
         );
-    const found = [...new Set(ids.filter(find))];
+    const found = [...new Set(ids.filter(savedTrack))];
     if (!found.length)
       return toast("Нет совпадений. Сначала добавьте исходные записи.");
     const l = { name: name + " (импорт)", ids: found, id: id(), desc };
@@ -1742,6 +1822,7 @@ document.addEventListener("click", async (e) => {
   const { do: cmd, k } = b.dataset,
     t = find(k);
   if (cmd !== "menu") document.body.classList.remove("open");
+  if (netCommand(cmd, k)) return;
   switch (cmd) {
     case "menu":
       document.body.classList.toggle("open");
@@ -1832,6 +1913,7 @@ document.addEventListener("click", async (e) => {
       toast("Трек добавлен следующим");
       break;
     case "like":
+      if (!like(t)) rememberOnline(t);
       swap(p.likes, k);
       update();
       break;
@@ -1939,6 +2021,7 @@ document.addEventListener("click", async (e) => {
     case "quick": {
       const name = prompt("Название плейлиста")?.trim();
       if (name) {
+        rememberOnline(selected);
         p.lists.push({ id: id(), name, ids: [selected.id], desc: "" });
         close();
         update();
@@ -1948,6 +2031,7 @@ document.addEventListener("click", async (e) => {
     }
     case "put": {
       const l = list(k);
+      rememberOnline(selected);
       if (!l.ids.includes(selected.id)) l.ids.push(selected.id);
       close();
       update();
@@ -2066,6 +2150,7 @@ document.addEventListener("click", async (e) => {
     case "clear":
       if (confirm("Очистить историю? Статистика сохранится.")) {
         p.history = [];
+        p.streamHistory = {};
         update();
       }
       break;
@@ -2082,6 +2167,7 @@ document.oninput = (e) => {
   const b = e.target,
     v = +b.value;
   if (b.id === "query") {
+    if (netSearch.on) cancelQuery();
     paint();
     scrollTo(0, 0);
     return;
@@ -2202,4 +2288,5 @@ window.onbeforeinstallprompt = (e) => {
 };
 if (location.protocol === "https:" || location.hostname === "localhost")
   navigator.serviceWorker?.register("./sw.js").catch(() => {});
+initSearch();
 boot();
